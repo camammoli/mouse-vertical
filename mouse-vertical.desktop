@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Mouse vertical
+GenericName=Configurar mouse
+Comment=Configurar botones, velocidad y scroll del mouse
+Exec=@BIN@
+TryExec=@BIN@
+Icon=input-mouse
+Terminal=false
+Categories=Utility;Settings;HardwareSettings;GTK;
+Keywords=mouse;raton;ratón;botones;scroll;vertical;
