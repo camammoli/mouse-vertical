@@ -38,7 +38,7 @@ ok(m.es_motor('tecla:ctrl+c') and m.es_motor('clic:2') and m.es_motor('sc:up') a
    'distingue acciones del motor de las de xinput')
 ok(m.etiqueta('tecla:ctrl+q') == 'Atajo: ctrl+q' and m.etiqueta('2') == 'Clic central', 'etiquetas legibles')
 
-# eventos crudos de xinput test-xi2 (formato real): sin repetidos, sin soltar, solo el mouse elegido
+# eventos crudos de xinput test-xi2 (formato real): sin repetidos, solo el mouse elegido, con apretar y soltar
 e = m.Eventos(); e.ids = {'11'}
 sim = ['EVENT type 15 (RawButtonPress)', ' device: 2 (11)', ' time: 5000', ' detail: 9',
        'EVENT type 15 (RawButtonPress)', ' device: 11 (11)', ' time: 5000', ' detail: 9',
@@ -46,14 +46,40 @@ sim = ['EVENT type 15 (RawButtonPress)', ' device: 2 (11)', ' time: 5000', ' det
        'EVENT type 15 (RawButtonPress)', ' device: 9 (9)', ' time: 5200', ' detail: 1',
        'EVENT type 13 (RawKeyPress)', ' device: 3 (12)', ' time: 5300', ' detail: 38',
        'EVENT type 15 (RawButtonPress)', ' device: 2 (11)', ' time: 6000', ' detail: 8']
-ok([x for x in (e.linea(l) for l in sim) if x is not None] == [9, 8],
-   'el analizador toma solo las pulsaciones del mouse elegido (ignora repetidas, soltar y teclado)')
+ok([x for x in (e.linea(l) for l in sim) if x is not None] == [(9, 'press'), (9, 'release'), (8, 'press')],
+   'el analizador toma apretar y soltar del mouse elegido (ignora repetidos, otros dispositivos y teclado)')
+
+# perfiles por aplicación
+c = m.cargar()
+c['botones'].update({'8': 'tecla:ctrl+alt+Right', '9': 'tecla:ctrl+alt+Left'})
+c['perfiles'] = [{'nombre': 'Navegadores', 'apps': ['brave', 'firefox'], 'botones': {'8': 'tecla:ctrl+Tab', '9': 'tecla:ctrl+shift+Tab'}},
+                 {'nombre': 'Terminal', 'apps': ['tilix'], 'botones': {'9': 'gen', '2': 'tecla:ctrl+shift+v'}}]
+f = m.accion_efectiva
+ok(f(c, '8', ('brave-browser', 'brave-browser')) == 'tecla:ctrl+Tab', 'en el navegador el pulgar cambia de pestaña')
+ok(f(c, '8', ('claves.py', 'claves.py')) == 'tecla:ctrl+alt+Right', 'en cualquier otra aplicación cambia de escritorio')
+ok(f(c, '9', ('tilix', 'tilix')) == 'tecla:ctrl+alt+Left', '«igual que la general» cae a la acción general')
+ok(f(c, '2', ('tilix', 'tilix')) == 'tecla:ctrl+shift+v' and f(c, '2', ('brave', 'brave')) == 'pred', 'un perfil solo cambia lo que define')
+ok(f(c, '8', ('', '')) == 'tecla:ctrl+alt+Right', 'sin ventana activa vale la configuración general')
+ok(m.botones_motor(c) == {'2', '8', '9'} and not m.validar(c), 'el servicio maneja los botones con perfiles y la configuración es válida')
+c['botones']['8'] = 'scroll'
+ok(m.validar(c), 'un botón de scroll no puede tener reglas por aplicación')
+ok(m.salida_clic('pred', '2') == 2 and m.salida_clic('8', '9') == 8 and m.salida_clic('0', '2') == 0 and m.salida_clic('tecla:ctrl+c', '8') is None,
+   'los clics se reenvían fielmente y las teclas no')
+m.guardar(m.cargar() | {'perfiles': c['perfiles']}); c2 = m.cargar()
+ok(c2['perfiles'] == c['perfiles'], 'los perfiles se guardan y se cargan')
+open(m.CONF, 'w').write('{"perfiles": [1, {"nombre": "", "apps": ["x"], "botones": {"8": "tecla:ctrl+c"}}, '
+                        '{"nombre": "ok", "apps": [" Firefox "], "botones": {"8": "tecla:ctrl+c", "1": "tecla:a", "9": "scroll"}}]}')
+ok(m.cargar()['perfiles'] == [{'nombre': 'ok', 'apps': ['firefox'], 'botones': {'8': 'tecla:ctrl+c'}}],
+   'perfiles mal formados se descartan, y en los válidos solo quedan botones y acciones permitidos')
 
 # atajos (necesita servidor gráfico)
 if os.environ.get('DISPLAY'):
     try:
         k = m.teclado()
         ok(len(k.codigos('ctrl+shift+t')) == 3 and len(k.codigos('alt+Left')) == 2, 'traduce atajos a teclas')
+        va = k.ventana_activa()
+        ok(isinstance(va, tuple) and len(va) == 2 and all(isinstance(x, str) for x in va), f'lee la ventana activa: {va}')
+        ok(isinstance(k.clases_abiertas(), list), 'lee las ventanas abiertas')
         try: k.codigos('ctrl+nada'); ok(False, 'rechaza teclas inexistentes')
         except ValueError: ok(True, 'rechaza teclas inexistentes')
     except OSError as err:

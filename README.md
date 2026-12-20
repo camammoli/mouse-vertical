@@ -21,6 +21,14 @@ Cada botón (izquierdo, derecho, central, pulgar atrás y pulgar adelante) puede
 | Multimedia | reproducir/pausa, pista siguiente y anterior, silenciar, volumen |
 | Personalizado | **cualquier atajo de teclado** (`ctrl+shift+t`, `alt+Left`, `super+d`, `F5`…) o **ejecutar un programa o comando** |
 
+## Perfiles por aplicación
+Un **perfil** cambia lo que hacen el botón central y los del pulgar cuando estás en ciertas aplicaciones. Por ejemplo: en cualquier programa el pulgar cambia de escritorio, pero **en el navegador cambia de pestaña**.
+
+- Cada perfil tiene un nombre, una lista de aplicaciones (con parte del nombre alcanza: `brave` sirve para `brave-browser`) y la acción de cada botón.
+- Podés elegir las aplicaciones de una lista de las ventanas abiertas en ese momento.
+- Lo que el perfil no define funciona como en la configuración general. Si varios perfiles coinciden, gana el de más arriba.
+- Un botón que funciona como scroll no puede tener perfiles. El izquierdo y el derecho tampoco.
+
 Además:
 - **Velocidad** y **aceleración** (adaptativa o plana).
 - **Modo zurdo** y **scroll natural**.
@@ -55,7 +63,7 @@ La configuración se guarda en `~/.config/mouse-vertical/config.json`.
 
 ## Cómo funcionan las acciones
 - Las acciones del grupo **Ratón** las resuelve `xinput` (mapa de botones y propiedades de libinput).
-- Las demás (teclas, clics, programas) las ejecuta un **servicio liviano de fondo**. Cuando asignás una, el botón queda desactivado para el sistema y el servicio, que escucha los eventos del mouse con `xinput test-xi2`, manda la tecla o el clic con la extensión XTest de X11 (`libX11` y `libXtst`, ya presentes en el sistema).
+- Las demás (teclas, clics, programas) y los botones con perfiles las ejecuta un **servicio liviano de fondo**. Cuando asignás una, el botón queda desactivado para el sistema y el servicio, que escucha los eventos del mouse con `xinput test-xi2`, lee qué aplicación tenés en primer plano (propiedad `_NET_ACTIVE_WINDOW` de X11) y manda la tecla o el clic con la extensión XTest de X11 (`libX11` y `libXtst`, ya presentes en el sistema).
 - El servicio arranca solo desde la ventana y se apaga solo cuando ya no hay acciones que lo necesiten. Para que siga funcionando tras reiniciar, activá **«Aplicar al iniciar sesión»**.
 - El servicio lee todo el flujo de eventos de entrada de X, pero **solo mira las pulsaciones de botón del mouse elegido**. No guarda ni registra nada del teclado: lo descarta al leerlo. El código es corto y está en `mouse_vertical.py` (`vigilar` y `Eventos`).
 
@@ -63,7 +71,7 @@ La configuración se guarda en `~/.config/mouse-vertical/config.json`.
 - **Solo X11.** En Wayland no funciona (`xinput` y XTest no existen ahí).
 - El botón de **DPI** cambia la sensibilidad dentro del mouse y no manda ningún evento: no se puede reasignar.
 - La lista «Escritorio» está pensada para **Cinnamon**. En otro escritorio usá «Atajo de teclado propio…».
-- Todavía no hay perfiles por aplicación ni doble función por botón (clic corto / mantener). Ver [PENDIENTES.md](PENDIENTES.md).
+- Todavía no hay doble función por botón (clic corto / mantener). Ver [PENDIENTES.md](PENDIENTES.md).
 
 ## Más documentación
 - [FAQ.md](FAQ.md): preguntas frecuentes y desinstalación.

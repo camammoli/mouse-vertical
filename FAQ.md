@@ -13,7 +13,13 @@ No. Solo usa programas y librerías que el sistema ya tiene (`xinput`, `libX11`,
 Casi todos los mouses lo resuelven dentro del propio mouse: cambia la sensibilidad y no avisa a la computadora. Si tu mouse sí lo avisara, «Detectar un botón…» lo mostraría.
 
 **Reasigné un botón y no pasa nada.**
-Las acciones de teclas, clics y programas necesitan el servicio de fondo. Se inicia solo al elegirlas; para que siga después de reiniciar, activá «Aplicar al iniciar sesión». Si dudás, mirá si corre: `pgrep -af "mouse_vertical.py --vigilar"`.
+Las acciones de teclas, clics y programas necesitan el servicio de fondo. Se inicia solo al elegirlas; para que siga después de reiniciar, activá «Aplicar al iniciar sesión». Si dudás, mirá si corre: `pgrep -af "mouse.*--vigilar"`.
+
+**¿Cómo sabe en qué aplicación estoy?**
+Cuando apretás un botón que tiene perfiles, el servicio le pregunta al servidor X cuál es la ventana activa (su propiedad `_NET_ACTIVE_WINDOW`) y lee su nombre de aplicación. Solo lee ese nombre: no mira el contenido de la ventana ni lo que escribís. Para ver cómo se llama una aplicación, abrila y usá «Agregar una aplicación abierta ahora…» al editar un perfil.
+
+**Un perfil no se activa en mi aplicación.**
+Revisá el nombre: tiene que estar contenido en el nombre de la aplicación que ve el sistema (por ejemplo `brave-browser`, no «Brave»). Elegila de la lista de aplicaciones abiertas. Si hay varios perfiles que coinciden, gana el de más arriba.
 
 **Quedé con el mouse raro, ¿cómo vuelvo atrás?**
 Desde una terminal (con el teclado): `mouse-vertical --restablecer`. O el botón «Restablecer valores de fábrica» de la ventana. El izquierdo y el derecho no se pueden desactivar justamente para evitar este problema.
@@ -30,7 +36,7 @@ Usá los nombres de tecla de X11, con `+` entre ellas: `ctrl`, `shift`, `alt`, `
 **¿Cómo desinstalo?**
 ```
 mouse-vertical --restablecer
-pkill -f "mouse_vertical.py --vigilar"
+pkill -f "mouse.*--vigilar"
 rm ~/.local/bin/mouse-vertical ~/.local/share/applications/mouse-vertical.desktop ~/.config/autostart/mouse-vertical.desktop
 rm -r ~/.config/mouse-vertical
 ```

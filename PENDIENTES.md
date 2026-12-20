@@ -1,9 +1,10 @@
 # Pendientes e ideas
 
-- **Perfiles por aplicación:** que un botón haga algo distinto según la ventana activa (por ejemplo, el pulgar hace «pestaña siguiente» en el navegador y «pegar» en el editor).
 - **Doble función por botón:** una acción con clic corto y otra al mantener apretado.
 - **Repetir mientras se mantiene apretado** (ahora la acción se dispara una sola vez por pulsación).
 - **Rueda inclinable** (botones 6 y 7): ofrecerla como botones configurables si el mouse la tiene.
+- **Perfiles por título de ventana o por sitio web:** hoy se distingue solo por aplicación, no por pestaña ni por título.
+- **Perfiles también para el izquierdo y el derecho**, con cuidado de no dejar al usuario sin clic.
 - **Más botones:** detectar cuántos botones tiene cada mouse y armar la lista de filas según eso (hoy son cinco fijos).
 - **Varios mouses:** una configuración por mouse.
 - **Atajos para otros escritorios** (GNOME, KDE, XFCE, MATE), elegidos según el escritorio en uso.

@@ -14,7 +14,7 @@ Uso:
 """
 import fcntl, json, os, re, signal, subprocess, sys, time
 
-VERSION = '1.1.0'
+VERSION = '1.2.0'
 FECHA_VERSION = '19/12/2026'
 NOMBRE = 'Mouse vertical'
 WEB = 'https://github.com/camammoli/mouse-vertical'
@@ -24,6 +24,9 @@ CONF = os.path.join(CONF_DIR, 'config.json')
 AUTOSTART = os.path.join(os.environ.get('XDG_CONFIG_HOME', os.path.expanduser('~/.config')), 'autostart', 'mouse-vertical.desktop')
 RUN_DIR = os.environ.get('XDG_RUNTIME_DIR') or '/tmp'
 PIDFILE = os.path.join(RUN_DIR, f'mouse-vertical-{os.getuid()}.pid')
+
+# Botones que admiten reglas por aplicación (el izquierdo y el derecho quedan siempre iguales).
+PERFIL_BOTONES = ('2', '8', '9')
 
 # Distancia en píxeles por paso de scroll con botón (libinput acepta de 10 a 50): paso 1 = lento, 10 = rápido.
 PX_SCROLL = [50, 42, 36, 30, 25, 20, 15, 12, 11, 10]
@@ -110,6 +113,7 @@ DEFECTO = {
     'natural': False,
     'veloc_scroll': 7,            # 1 (lento) a 10 (rápido); 7 = 15 px, el valor de libinput
     'inicio': False,              # aplicar al iniciar sesión
+    'perfiles': [],               # [{'nombre', 'apps': ['firefox'], 'botones': {'8': 'tecla:ctrl+Tab'}}]
 }
 
 
@@ -177,11 +181,55 @@ def cargar():
                 for b in cfg['botones']:
                     if isinstance(g[k].get(b), str) and valida_accion(g[k][b]):
                         cfg['botones'][b] = g[k][b]
+            elif k == 'perfiles' and isinstance(g.get(k), list):
+                cfg[k] = perfiles_validos(g[k])
             elif k in g and type(g[k]) == type(cfg[k]):
                 cfg[k] = g[k]
     except (OSError, ValueError):
         pass
     return cfg
+
+
+def perfiles_validos(lista):
+    """Filtra una lista de perfiles de un archivo: descarta lo mal formado en vez de romper."""
+    res = []
+    for p in lista:
+        if not isinstance(p, dict): continue
+        n, ap, bt = p.get('nombre'), p.get('apps'), p.get('botones')
+        if not (isinstance(n, str) and n.strip() and isinstance(ap, list) and isinstance(bt, dict)): continue
+        ap = [a.strip().lower() for a in ap if isinstance(a, str) and a.strip()]
+        bt = {b: a for b, a in bt.items() if b in PERFIL_BOTONES and isinstance(a, str) and (a == 'gen' or (valida_accion(a) and a != 'scroll'))}
+        if ap and bt: res.append({'nombre': n.strip(), 'apps': ap, 'botones': bt})
+    return res
+
+
+def botones_motor(cfg):
+    """Botones que maneja el servicio: los de acción propia y los que tienen reglas por aplicación."""
+    res = {b for b, a in cfg['botones'].items() if es_motor(a)}
+    for p in cfg['perfiles']:
+        res |= {b for b, a in p['botones'].items() if a != 'gen'}
+    return res
+
+
+def coincide(perfil, clase):
+    """clase = (instancia, clase) de la ventana activa, en minúsculas."""
+    return any(a in c for a in perfil['apps'] for c in clase if c)
+
+
+def accion_efectiva(cfg, boton, clase):
+    """Qué hace `boton` con esa ventana activa: el primer perfil que coincide y lo define, o la acción general."""
+    for p in cfg['perfiles']:
+        a = p['botones'].get(boton)
+        if a and a != 'gen' and coincide(p, clase): return a
+    return cfg['botones'].get(boton, 'pred')
+
+
+def salida_clic(accion, boton):
+    """Si la acción es «hacer un clic de mouse», el número de botón a reenviar (0 = nada). None si no es un clic."""
+    if accion == 'pred': return int(boton)
+    if accion in ('1', '2', '3', '8', '9'): return int(accion)
+    if accion == '0': return 0
+    return None
 
 
 def guardar(cfg):
@@ -204,6 +252,10 @@ def validar(cfg):
     for b in ('1', '3'):
         if cfg['botones'].get(b) not in SOLO_CLIC:
             return 'El clic izquierdo y el derecho no se pueden desactivar ni usar como scroll.'
+    for p in cfg['perfiles']:
+        for b, a in p['botones'].items():
+            if a != 'gen' and cfg['botones'].get(b) == 'scroll':
+                return f'«{dict(BOTONES)[b]}» funciona como scroll y no puede cambiar según la aplicación. Cambiá primero su acción general.'
     salidas = {b if a == 'pred' else a for b, a in cfg['botones'].items() if a != 'scroll'}
     if not ({'1', '3'} & salidas):
         return 'Tiene que quedar al menos un botón que haga clic izquierdo o derecho.'
@@ -222,10 +274,11 @@ def aplicar(cfg, nombre=None):
         _, mapa, _ = xin('get-button-map', i)
         n = len(mapa.split()) or 12
         nuevo = list(range(1, n + 1))
+        mot = botones_motor(cfg)
         for b, a in cfg['botones'].items():
-            b = int(b)
-            if a in ('pred', 'scroll') or b > n: continue
-            nuevo[b - 1] = 0 if es_motor(a) else int(a)
+            if a == 'scroll' or int(b) > n: continue
+            if b in mot: nuevo[int(b) - 1] = 0          # lo maneja el servicio
+            elif a != 'pred': nuevo[int(b) - 1] = int(a)
         rc, _, err = xin('set-button-map', i, *nuevo)
         if rc: avisos.append('Botones: ' + (err or 'no se pudo aplicar.'))
         props = [
@@ -272,6 +325,55 @@ class Teclado:
         self.t.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
         self.d = self.x.XOpenDisplay(None)
         if not self.d: raise OSError('No pude conectarme al servidor gráfico (X11).')
+        # Una ventana que se cierra justo mientras la consulto no debe matar el servicio (Xlib aborta por defecto).
+        self._eh = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda *_: 0)
+        self.x.XSetErrorHandler(self._eh)
+        c = ctypes
+        class Pista(c.Structure): _fields_ = [('nombre', c.c_void_p), ('clase', c.c_void_p)]
+        self.Pista = Pista
+        self.x.XInternAtom.restype = c.c_ulong; self.x.XInternAtom.argtypes = [c.c_void_p, c.c_char_p, c.c_int]
+        self.x.XDefaultRootWindow.restype = c.c_ulong; self.x.XDefaultRootWindow.argtypes = [c.c_void_p]
+        self.x.XFree.argtypes = [c.c_void_p]
+        self.x.XGetClassHint.restype = c.c_int; self.x.XGetClassHint.argtypes = [c.c_void_p, c.c_ulong, c.POINTER(Pista)]
+        self.x.XGetWindowProperty.restype = c.c_int
+        self.x.XGetWindowProperty.argtypes = [c.c_void_p, c.c_ulong, c.c_ulong, c.c_long, c.c_long, c.c_int, c.c_ulong,
+                                              c.POINTER(c.c_ulong), c.POINTER(c.c_int), c.POINTER(c.c_ulong), c.POINTER(c.c_ulong),
+                                              c.POINTER(c.POINTER(c.c_ubyte))]
+
+    def _ventanas(self, atomo):
+        """Lista de ventanas (ids) guardada en una propiedad de la ventana raíz, p. ej. _NET_ACTIVE_WINDOW."""
+        c = self.c
+        a = self.x.XInternAtom(self.d, atomo, 1)
+        if not a: return []
+        tipo, fmt, n, resto = c.c_ulong(), c.c_int(), c.c_ulong(), c.c_ulong(); datos = c.POINTER(c.c_ubyte)()
+        rc = self.x.XGetWindowProperty(self.d, self.x.XDefaultRootWindow(self.d), a, 0, 4096, 0, 33,
+                                       c.byref(tipo), c.byref(fmt), c.byref(n), c.byref(resto), c.byref(datos))
+        res = []
+        if rc == 0 and datos and fmt.value == 32 and n.value:
+            arr = c.cast(datos, c.POINTER(c.c_ulong)); res = [arr[i] for i in range(n.value)]
+        if datos: self.x.XFree(datos)
+        return res
+
+    def clase_de(self, ventana):
+        """(instancia, clase) de una ventana, en minúsculas; ('', '') si no la puedo leer."""
+        c = self.c; h = self.Pista()
+        if not self.x.XGetClassHint(self.d, ventana, c.byref(h)): return ('', '')
+        def txt(ptr):
+            if not ptr: return ''
+            v = c.string_at(ptr).decode('utf-8', 'replace').lower(); self.x.XFree(ptr); return v
+        return (txt(h.nombre), txt(h.clase))
+
+    def ventana_activa(self):
+        w = self._ventanas(b'_NET_ACTIVE_WINDOW')
+        return self.clase_de(w[0]) if w and w[0] else ('', '')
+
+    def clases_abiertas(self):
+        """Nombres de aplicación de las ventanas abiertas, sin repetir y ordenados."""
+        return sorted({self.clase_de(w)[0] for w in self._ventanas(b'_NET_CLIENT_LIST')} - {''})
+
+    def boton(self, n, apretado):
+        """Aprieta o suelta un botón del mouse (para reenviar el clic original de un botón que maneja el servicio)."""
+        self.t.XTestFakeButtonEvent(self.d, n, 1 if apretado else 0, 0); self.x.XFlush(self.d)
 
     def codigos(self, combo):
         """'ctrl+shift+t' → [keycodes] (modificadores primero). ValueError con un mensaje claro si algo no existe."""
@@ -323,7 +425,7 @@ def ejecutar(accion):
 
 # ───────────────────────── motor (servicio de fondo) ─────────────────────────
 def hay_motor(cfg):
-    return any(es_motor(a) for a in cfg['botones'].values())
+    return bool(botones_motor(cfg))
 
 
 def motor_necesario(cfg):
@@ -377,16 +479,16 @@ class Eventos:
     def linea(self, t):
         t = t.strip()
         if t.startswith('EVENT'):
-            self.tipo = 'press' if '(RawButtonPress)' in t else ''; self.dev = False; self.hora = ''
+            self.tipo = 'press' if '(RawButtonPress)' in t else 'release' if '(RawButtonRelease)' in t else ''; self.dev = False; self.hora = ''
         elif self.tipo and t.startswith('device:'):
             self.dev = bool(self.ids & set(re.findall(r'\d+', t)))
         elif self.tipo and t.startswith('time:'):
             self.hora = t.split()[1]
         elif self.tipo and t.startswith('detail:') and self.dev:
-            n = int(t.split()[1]); marca = (n, self.hora); self.tipo = ''
+            n = int(t.split()[1]); tipo = self.tipo; marca = (n, self.hora, tipo); self.tipo = ''
             if marca != self.ultimo:
                 self.ultimo = marca
-                return n
+                return n, tipo
         return None
 
 
@@ -400,7 +502,7 @@ def vigilar():
         return  # ya hay uno corriendo
     with open(PIDFILE, 'w') as f: f.write(str(os.getpid()))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    cfg = cargar(); mt = 0; visto = None; ev = Eventos(); proc = None; buf = b''; prox = 0
+    cfg = cargar(); mt = 0; visto = None; ev = Eventos(); proc = None; buf = b''; prox = 0; activos = {}; mot = set()
     try:
         while True:
             ahora = time.time()
@@ -408,7 +510,7 @@ def vigilar():
                 prox = ahora + 3
                 try: m = os.path.getmtime(CONF)
                 except OSError: m = 0
-                if m != mt: mt = m; cfg = cargar()
+                if m != mt: mt = m; cfg = cargar(); mot = botones_motor(cfg)
                 if not motor_necesario(cfg): return
                 nombre = elegir_nombre(cfg); ids = tuple(ids_de(nombre)) if nombre else ()
                 ev.ids = {str(i) for i in ids}
@@ -425,10 +527,19 @@ def vigilar():
             buf += datos
             *lineas, buf = buf.split(b'\n')
             for l in lineas:
-                n = ev.linea(l.decode('utf-8', 'replace'))
-                if n is not None:
-                    a = cfg['botones'].get(str(n))
-                    if a and es_motor(a): ejecutar(a)
+                r = ev.linea(l.decode('utf-8', 'replace'))
+                if r is None: continue
+                n, tipo = r; b = str(n)
+                if b not in mot: continue
+                if tipo == 'press':
+                    try: clase = teclado().ventana_activa() if cfg['perfiles'] else ('', '')
+                    except OSError: clase = ('', '')
+                    a = accion_efectiva(cfg, b, clase); x = salida_clic(a, b)
+                    if x is None: ejecutar(a)
+                    elif x: teclado().boton(x, True); activos[b] = x
+                else:   # soltar: se suelta lo mismo que se apretó, aunque la ventana activa haya cambiado
+                    x = activos.pop(b, 0)
+                    if x: teclado().boton(x, False)
     finally:
         if proc and proc.poll() is None: proc.terminate()
 
@@ -442,10 +553,11 @@ def ventana():
     class Ventana(Gtk.Window):
         def __init__(self):
             super().__init__(title=NOMBRE)
-            self.set_default_size(600, -1); self.set_border_width(12)
+            self.set_default_size(640, 860); self.set_border_width(0)
             self.cfg = cargar(); self.bloq = True
             self.proc = None; self.watch = None; self.fin_detectar = None
-            caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10); self.add(caja)
+            caja = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10); caja.set_border_width(12)
+            sw0 = Gtk.ScrolledWindow(); sw0.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC); sw0.add(caja); self.add(sw0)
 
             # Dispositivo
             f = Gtk.Box(spacing=8)
@@ -471,6 +583,25 @@ def ventana():
             nota = Gtk.Label(xalign=0); nota.set_line_wrap(True)
             nota.set_markup('<small>El botón de <b>DPI</b> cambia la sensibilidad dentro del mouse y no avisa a la computadora: no se puede reasignar. La rueda gira normalmente.</small>')
             g.attach(nota, 0, len(BOTONES) + 1, 2, 1)
+            caja.pack_start(fr, False, False, 0)
+
+            # Perfiles por aplicación
+            fr = Gtk.Frame(label=' Perfiles por aplicación '); g = Gtk.Grid(column_spacing=8, row_spacing=6, margin=10); fr.add(g)
+            exp = Gtk.Label(xalign=0); exp.set_line_wrap(True)
+            exp.set_markup('<small>Un perfil cambia lo que hacen el botón central y los del pulgar cuando estás en ciertas aplicaciones (por ejemplo, «pestaña siguiente» en el navegador). '
+                           'Lo que el perfil no define, funciona como arriba. Si varios perfiles coinciden, gana el de más arriba.</small>')
+            g.attach(exp, 0, 0, 2, 1)
+            self.lista_perf = Gtk.ListStore(str, str, str)
+            self.tv = Gtk.TreeView(model=self.lista_perf); self.tv.set_headers_visible(True)
+            for i, t in enumerate(('Perfil', 'Aplicaciones', 'Qué cambia')):
+                col = Gtk.TreeViewColumn(t, Gtk.CellRendererText(ellipsize=3), text=i); col.set_resizable(True); col.set_expand(i == 2); col.set_min_width((110, 130, 0)[i])
+                self.tv.append_column(col)
+            self.tv.connect('row-activated', lambda *_: self.editar_perfil())
+            sw = Gtk.ScrolledWindow(); sw.set_min_content_height(86); sw.set_hexpand(True); sw.add(self.tv); g.attach(sw, 0, 1, 1, 1)
+            bx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4); g.attach(bx, 1, 1, 1, 1)
+            for txt, fn in (('Agregar…', self.agregar_perfil), ('Editar…', self.editar_perfil), ('Quitar', self.quitar_perfil),
+                            ('▲ Subir', lambda *_: self.mover_perfil(-1)), ('▼ Bajar', lambda *_: self.mover_perfil(1))):
+                b_ = Gtk.Button(label=txt); b_.connect('clicked', lambda _b, f=fn: f()); bx.pack_start(b_, False, False, 0)
             caja.pack_start(fr, False, False, 0)
 
             # Puntero
@@ -510,9 +641,11 @@ def ventana():
             self.refrescar_vs()
 
         # —— desplegables de acciones (agrupados; los títulos de grupo no se pueden elegir)
-        def hacer_combo(self, b):
+        def hacer_combo(self, b, perfil=False):
             st = Gtk.ListStore(str, str, bool)
+            if perfil: st.append(['gen', 'Igual que la configuración general', True])
             for titulo, items in GRUPOS:
+                if perfil: items = [(k, t) for k, t in items if k != 'scroll']
                 if b in ('1', '3'):
                     items = [(k, t) for k, t in items if k in SOLO_CLIC]
                     if not items: continue
@@ -528,23 +661,37 @@ def ventana():
             cb.set_cell_data_func(r, datos, None)
             return cb
 
-        def asegurar_fila(self, b, accion):
+        def asegurar_fila(self, cb, accion):
             """Si la acción es un atajo/programa propio y no está en la lista, la agrega justo arriba de «Personalizado»."""
-            cb = self.cbs[b]; st = cb.get_model()
+            st = cb.get_model()
             if any(r[0] == accion for r in st): return
-            # reemplaza una fila propia anterior del mismo tipo
             tipo = accion.split(':')[0] + ':'
             for r in list(st):
                 if r[0].startswith(tipo) and r[0] not in TEXTO: st.remove(r.iter)
             pos = next(i for i, r in enumerate(st) if r[0] == '@tecla')
             st.insert(pos, [accion, etiqueta(accion), True])
 
+        def fijar_en(self, cb, accion):
+            ant = self.bloq; self.bloq = True
+            if accion != 'gen' and accion not in TEXTO: self.asegurar_fila(cb, accion)
+            cb.set_active_id(accion); self.bloq = ant
+
         def fijar(self, b, accion):
-            self.bloq = True
-            if not (b in ('1', '3') and accion not in SOLO_CLIC):
-                if accion not in TEXTO: self.asegurar_fila(b, accion)
-                self.cbs[b].set_active_id(accion)
-            self.bloq = False
+            if not (b in ('1', '3') and accion not in SOLO_CLIC): self.fijar_en(self.cbs[b], accion)
+
+        def resolver_accion(self, nuevo, previo):
+            """Si eligió «atajo propio» o «programa», pregunta cuál. Devuelve la acción final, o None si canceló."""
+            if nuevo == '@tecla':
+                t = self.pedir_texto('Atajo de teclado',
+                    'Escribí el atajo con «+» entre las teclas.\nEjemplos: <b>ctrl+shift+t</b>, <b>alt+Left</b>, <b>super+d</b>, <b>F5</b>, <b>XF86AudioMute</b>',
+                    previo[6:] if previo.startswith('tecla:') else '', self.valida_atajo)
+                return None if t is None else 'tecla:' + t
+            if nuevo == '@prog':
+                t = self.pedir_texto('Ejecutar un programa',
+                    'Escribí el comando tal como lo pondrías en una terminal.\nEjemplos: <b>firefox</b>, <b>gnome-terminal</b>, <b>~/Scripts/mi_script.sh</b>',
+                    previo[5:] if previo.startswith('prog:') else '')
+                return None if t is None else 'prog:' + t
+            return nuevo
 
         def pedir_texto(self, titulo, explica, previo, valida=None):
             d = Gtk.Dialog(title=titulo, transient_for=self, modal=True)
@@ -571,9 +718,13 @@ def ventana():
                 lanzar_motor(); sirve = True
             else: sirve = False
             if hay_motor(self.cfg):
-                self.lblsrv.set_markup('<small>Las acciones de teclas, clics y programas las ejecuta un servicio liviano de fondo, ya iniciado.'
+                self.lblsrv.set_markup('<small>Las acciones de teclas, clics y programas y los perfiles por aplicación los ejecuta un servicio liviano de fondo, ya iniciado.'
                                        + ('' if self.cfg['inicio'] else ' <b>Para que sigan funcionando después de reiniciar, activá «Aplicar al iniciar sesión».</b>') + '</small>')
             else: self.lblsrv.set_text('')
+
+        def pregunta(self, texto):
+            d = Gtk.MessageDialog(transient_for=self, text=texto, message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.YES_NO)
+            r = d.run(); d.destroy(); return r == Gtk.ResponseType.YES
 
         # —— estado ↔ controles
         def avisar(self, txt, error=False):
@@ -599,7 +750,7 @@ def ventana():
             self.esc_vel.set_value(self.cfg['velocidad']); self.cbperfil.set_active_id(self.cfg['perfil'])
             self.chk_zurdo.set_active(self.cfg['zurdo']); self.chk_nat.set_active(self.cfg['natural'])
             self.esc_vs.set_value(self.cfg['veloc_scroll']); self.chk_ini.set_active(self.cfg['inicio'])
-            self.bloq = False; self.refrescar_vs(); self.servicio()
+            self.bloq = False; self.refrescar_vs(); self.refrescar_perfiles(); self.servicio()
 
         def refrescar_vs(self):
             hay = boton_scroll(self.cfg) > 0
@@ -624,18 +775,8 @@ def ventana():
             nuevo = cb.get_active_id()
             previo = self.cfg['botones'][b]
             if nuevo in (None, ''): return
-            if nuevo == '@tecla':
-                t = self.pedir_texto('Atajo de teclado',
-                    'Escribí el atajo con «+» entre las teclas.\nEjemplos: <b>ctrl+shift+t</b>, <b>alt+Left</b>, <b>super+d</b>, <b>F5</b>, <b>XF86AudioMute</b>',
-                    previo[6:] if previo.startswith('tecla:') else '', self.valida_atajo)
-                if t is None: self.fijar(b, previo); return
-                nuevo = 'tecla:' + t
-            elif nuevo == '@prog':
-                t = self.pedir_texto('Ejecutar un programa',
-                    'Escribí el comando tal como lo pondrías en una terminal.\nEjemplos: <b>firefox</b>, <b>gnome-terminal</b>, <b>~/Scripts/mi_script.sh</b>',
-                    previo[5:] if previo.startswith('prog:') else '')
-                if t is None: self.fijar(b, previo); return
-                nuevo = 'prog:' + t
+            nuevo = self.resolver_accion(nuevo, previo)
+            if nuevo is None: self.fijar(b, previo); return
             self.cfg['botones'][b] = nuevo
             if nuevo == 'scroll':   # un solo botón de scroll a la vez
                 for o in self.cfg['botones']:
@@ -672,12 +813,101 @@ def ventana():
 
         def al_restablecer(self, *_):
             d = Gtk.MessageDialog(transient_for=self, text='¿Restablecer el mouse?', message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.YES_NO)
-            d.format_secondary_text('Todos los botones vuelven a su función original y la velocidad, aceleración y scroll a los valores de fábrica de libinput.')
+            d.format_secondary_text('Todos los botones vuelven a su función original, se borran los perfiles por aplicación y la velocidad, aceleración y scroll vuelven a los valores de fábrica de libinput.')
             r = d.run(); d.destroy()
             if r != Gtk.ResponseType.YES: return
             inicio = self.cfg['inicio']
             self.cfg = restablecer(self.cfg['dispositivo']); self.cfg['inicio'] = inicio
             self.poner_controles(); self.cambio()
+
+        # —— perfiles por aplicación
+        def refrescar_perfiles(self):
+            self.lista_perf.clear()
+            for p_ in self.cfg['perfiles']:
+                res = ', '.join(f"{dict(BOTONES)[b].replace('Pulgar: ', '')}: {etiqueta(a)}" for b, a in p_['botones'].items() if a != 'gen')
+                self.lista_perf.append([p_['nombre'], ', '.join(p_['apps']), res])
+
+        def perfil_elegido(self):
+            _m, it = self.tv.get_selection().get_selected()
+            return self.lista_perf.get_path(it).get_indices()[0] if it else -1
+
+        def aplicar_perfiles(self, nuevos):
+            """Prueba una lista de perfiles nueva: si la configuración no es segura, la descarta y avisa."""
+            previo = self.cfg['perfiles']; self.cfg['perfiles'] = nuevos
+            if not self.cambio(): self.cfg['perfiles'] = previo; return False
+            self.refrescar_perfiles(); self.servicio(); return True
+
+        def agregar_perfil(self, *_):
+            n = self.dialogo_perfil({'nombre': '', 'apps': [], 'botones': {}})
+            if n: self.aplicar_perfiles(self.cfg['perfiles'] + [n])
+
+        def editar_perfil(self, *_):
+            i = self.perfil_elegido()
+            if i < 0: self.avisar('Elegí un perfil de la lista.'); return
+            n = self.dialogo_perfil(self.cfg['perfiles'][i])
+            if n:
+                l = list(self.cfg['perfiles']); l[i] = n; self.aplicar_perfiles(l)
+
+        def quitar_perfil(self, *_):
+            i = self.perfil_elegido()
+            if i < 0: self.avisar('Elegí un perfil de la lista.'); return
+            if self.pregunta(f'¿Quitar el perfil «{self.cfg["perfiles"][i]["nombre"]}»?'):
+                l = list(self.cfg['perfiles']); del l[i]; self.aplicar_perfiles(l)
+
+        def mover_perfil(self, d):
+            i = self.perfil_elegido(); j = i + d
+            if i < 0 or not 0 <= j < len(self.cfg['perfiles']): return
+            l = list(self.cfg['perfiles']); l[i], l[j] = l[j], l[i]
+            if self.aplicar_perfiles(l): self.tv.get_selection().select_path(Gtk.TreePath(j))
+
+        def dialogo_perfil(self, p_):
+            """Pide nombre, aplicaciones y acciones de un perfil. Devuelve el perfil o None si cancela."""
+            d = Gtk.Dialog(title='Perfil por aplicación', transient_for=self, modal=True)
+            d.add_button('Cancelar', Gtk.ResponseType.CANCEL); d.add_button('Aceptar', Gtk.ResponseType.OK)
+            c = d.get_content_area(); c.set_spacing(8); c.set_border_width(12)
+            g = Gtk.Grid(column_spacing=10, row_spacing=8); c.pack_start(g, False, False, 0)
+            g.attach(Gtk.Label(label='Nombre', xalign=0), 0, 0, 1, 1)
+            en = Gtk.Entry(); en.set_text(p_['nombre']); en.set_hexpand(True); g.attach(en, 1, 0, 1, 1)
+            g.attach(Gtk.Label(label='Aplicaciones', xalign=0), 0, 1, 1, 1)
+            ea = Gtk.Entry(); ea.set_text(', '.join(p_['apps'])); ea.set_placeholder_text('firefox, brave'); g.attach(ea, 1, 1, 1, 1)
+            ab = Gtk.ComboBoxText(); ab.append_text('Agregar una aplicación abierta ahora…'); ab.set_active(0)
+            try:
+                for n_ in teclado().clases_abiertas(): ab.append_text(n_)
+            except OSError: pass
+            def agrega(cb):
+                t = cb.get_active_text()
+                if cb.get_active() > 0:
+                    cur = [x.strip() for x in ea.get_text().split(',') if x.strip()]
+                    if t not in cur: ea.set_text(', '.join(cur + [t]))
+                    cb.set_active(0)
+            ab.connect('changed', agrega); g.attach(ab, 1, 2, 1, 1)
+            nota = Gtk.Label(xalign=0); nota.set_line_wrap(True)
+            nota.set_markup('<small>Alcanza con parte del nombre: «brave» sirve para brave-browser. No distingue mayúsculas.</small>'); g.attach(nota, 1, 3, 1, 1)
+            sep = Gtk.Label(xalign=0); sep.set_markup('<b>Qué hace cada botón en estas aplicaciones</b>'); g.attach(sep, 0, 4, 2, 1)
+            vals = {b: p_['botones'].get(b, 'gen') for b in PERFIL_BOTONES}; quieto = [True]
+            def cambio(cb, b):
+                if quieto[0]: return
+                nuevo = cb.get_active_id()
+                if nuevo in (None, ''): return
+                r = self.resolver_accion(nuevo, vals[b])
+                quieto[0] = True
+                if r is not None: vals[b] = r
+                self.fijar_en(cb, vals[b]); quieto[0] = False
+            for i, b in enumerate(PERFIL_BOTONES):
+                g.attach(Gtk.Label(label=dict(BOTONES)[b], xalign=0), 0, 5 + i, 1, 1)
+                cb = self.hacer_combo(b, perfil=True); self.fijar_en(cb, vals[b])
+                cb.connect('changed', cambio, b); g.attach(cb, 1, 5 + i, 1, 1)
+            quieto[0] = False
+            er = Gtk.Label(xalign=0); er.set_line_wrap(True); c.pack_start(er, False, False, 0)
+            d.show_all()
+            while True:
+                if d.run() != Gtk.ResponseType.OK: d.destroy(); return None
+                nom = en.get_text().strip(); apps = [x.strip().lower() for x in ea.get_text().split(',') if x.strip()]
+                bt = {b: a for b, a in vals.items() if a != 'gen'}
+                m_ = ('Poné un nombre al perfil.' if not nom else 'Indicá al menos una aplicación.' if not apps
+                      else 'Elegí una acción para al menos un botón.' if not bt else '')
+                if not m_: d.destroy(); return {'nombre': nom, 'apps': apps, 'botones': bt}
+                er.set_markup('<span foreground="#b00020">' + GLib.markup_escape_text(m_) + '</span>')
 
         def acerca(self, *_):
             rc, out, _e = xin('--version')
