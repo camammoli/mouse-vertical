@@ -37,6 +37,8 @@ ok(not m.valida_accion('tecla:') and not m.valida_accion('prog:') and not m.vali
 ok(m.es_motor('tecla:ctrl+c') and m.es_motor('clic:2') and m.es_motor('sc:up') and not m.es_motor('8') and not m.es_motor('scroll'),
    'distingue acciones del motor de las de xinput')
 ok(m.etiqueta('tecla:ctrl+q') == 'Atajo: ctrl+q' and m.etiqueta('2') == 'Clic central', 'etiquetas legibles')
+ok(m.valida_accion('sec:hola{Tab}') and not m.valida_accion('sec:') and m.es_motor('sec:hola') and m.etiqueta('sec:Gracias') == 'Secuencia: Gracias',
+   'las secuencias de texto son acciones válidas que maneja el servicio')
 
 # eventos crudos de xinput test-xi2 (formato real): sin repetidos, solo el mouse elegido, con apretar y soltar
 e = m.Eventos(); e.ids = {'11'}
@@ -80,6 +82,13 @@ if os.environ.get('DISPLAY'):
         va = k.ventana_activa()
         ok(isinstance(va, tuple) and len(va) == 2 and all(isinstance(x, str) for x in va), f'lee la ventana activa: {va}')
         ok(isinstance(k.clases_abiertas(), list), 'lee las ventanas abiertas')
+        ok(k.parse_sec('hola{Tab}mundo{ctrl+a}{Tab 3}{pausa 300}{{}x{}}') ==
+           [('txt', 'hola'), ('tecla', 'Tab', 1), ('txt', 'mundo'), ('tecla', 'ctrl+a', 1), ('tecla', 'Tab', 3), ('pausa', 300), ('txt', '{x}')],
+           'analiza secuencias: texto, teclas, repeticiones, pausas y llaves literales')
+        for malo, que in [('', 'vacía'), ('abc{Tab', 'llave sin cerrar'), ('{}', 'llaves vacías'), ('{nada}', 'tecla inexistente'),
+                          ('{Tab 500}', 'demasiadas repeticiones'), ('{pausa 99999}', 'pausa excesiva'), ('x' * 601, 'demasiado larga')]:
+            try: k.parse_sec(malo); ok(False, 'rechaza secuencia ' + que)
+            except ValueError: ok(True, 'rechaza secuencia ' + que)
         try: k.codigos('ctrl+nada'); ok(False, 'rechaza teclas inexistentes')
         except ValueError: ok(True, 'rechaza teclas inexistentes')
     except OSError as err:

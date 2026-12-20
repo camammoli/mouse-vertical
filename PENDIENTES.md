@@ -1,6 +1,8 @@
 # Pendientes e ideas
 
 - **Doble función por botón:** una acción con clic corto y otra al mantener apretado.
+- **Grabar una secuencia** haciéndola con el teclado, en lugar de escribirla a mano.
+- **Escribir secuencias largas sin trabar al servicio** (hoy una secuencia con pausas ocupa al servicio mientras dura).
 - **Repetir mientras se mantiene apretado** (ahora la acción se dispara una sola vez por pulsación).
 - **Rueda inclinable** (botones 6 y 7): ofrecerla como botones configurables si el mouse la tiene.
 - **Perfiles por título de ventana o por sitio web:** hoy se distingue solo por aplicación, no por pestaña ni por título.

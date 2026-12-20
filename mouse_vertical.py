@@ -14,7 +14,7 @@ Uso:
 """
 import fcntl, json, os, re, signal, subprocess, sys, time
 
-VERSION = '1.2.0'
+VERSION = '1.3.0'
 FECHA_VERSION = '19/12/2026'
 NOMBRE = 'Mouse vertical'
 WEB = 'https://github.com/camammoli/mouse-vertical'
@@ -78,7 +78,7 @@ GRUPOS = [
         ('tecla:XF86AudioMute', 'Silenciar'), ('tecla:XF86AudioRaiseVolume', 'Subir volumen'), ('tecla:XF86AudioLowerVolume', 'Bajar volumen'),
     ]),
     ('Personalizado', [
-        ('@tecla', 'Atajo de teclado propio…'), ('@prog', 'Ejecutar un programa o comando…'),
+        ('@tecla', 'Atajo de teclado propio…'), ('@sec', 'Escribir texto o secuencia de teclas…'), ('@prog', 'Ejecutar un programa o comando…'),
     ]),
 ]
 ACCIONES = [a for _, l in GRUPOS for a in l if not a[0].startswith('@')]
@@ -94,13 +94,14 @@ def es_motor(a):
 
 
 def valida_accion(a):
-    return a in TEXTO or (a.startswith('tecla:') and len(a) > 6) or (a.startswith('prog:') and len(a) > 5)
+    return a in TEXTO or (a.startswith('tecla:') and len(a) > 6) or (a.startswith('prog:') and len(a) > 5) or (a.startswith('sec:') and len(a) > 4)
 
 
 def etiqueta(a):
     if a in TEXTO: return TEXTO[a]
     if a.startswith('tecla:'): return 'Atajo: ' + a[6:]
     if a.startswith('prog:'): return 'Programa: ' + a[5:]
+    if a.startswith('sec:'): return 'Secuencia: ' + (a[4:] if len(a) <= 34 else a[4:34] + '…')
     return a
 
 
@@ -394,6 +395,87 @@ class Teclado:
         for k in reversed(kcs): self.t.XTestFakeKeyEvent(self.d, k, 0, 0)
         self.x.XFlush(self.d)
 
+    # —— secuencias: texto y teclas en orden, con la sintaxis {…} (parecida a la del autotipeo de los gestores de claves)
+    PAUSAS = ('pausa', 'espera', 'delay')
+
+    def parse_sec(self, texto):
+        """'hola{Tab}mundo{ctrl+a}{pausa 300}' → [('txt','hola'), ('tecla','Tab',1), ('txt','mundo'), ...]. ValueError si algo está mal."""
+        if len(texto) > 600: raise ValueError('La secuencia es demasiado larga (máximo 600 caracteres).')
+        pasos, buf, i, total_pausa = [], '', 0, 0
+        while i < len(texto):
+            if texto.startswith('{{}', i): buf += '{'; i += 3; continue
+            if texto.startswith('{}}', i): buf += '}'; i += 3; continue
+            if texto[i] != '{': buf += texto[i]; i += 1; continue
+            j = texto.find('}', i + 1)
+            if j < 0: raise ValueError('Falta cerrar una llave «}». Para escribir una llave de verdad usá {{} o {}}.')
+            cuerpo = texto[i + 1:j].strip(); i = j + 1
+            if not cuerpo: raise ValueError('Hay unas llaves vacías {}.')
+            if buf: pasos.append(('txt', buf)); buf = ''
+            partes = cuerpo.rsplit(None, 1); nombre, n = cuerpo, None
+            if len(partes) == 2 and partes[1].isdigit(): nombre, n = partes[0].strip(), int(partes[1])
+            elif cuerpo.lower() in self.PAUSAS: nombre = cuerpo
+            if nombre.lower() in self.PAUSAS:
+                ms = 500 if n is None else n
+                if not 0 < ms <= 10000: raise ValueError('La pausa va de 1 a 10000 milisegundos, por ejemplo {pausa 500}.')
+                total_pausa += ms
+                if total_pausa > 30000: raise ValueError('Las pausas suman más de 30 segundos.')
+                pasos.append(('pausa', ms))
+            else:
+                self.codigos(nombre)                       # valida el nombre de la tecla (ValueError si no existe)
+                n = 1 if n is None else n
+                if not 0 < n <= 100: raise ValueError('Una tecla se puede repetir de 1 a 100 veces, por ejemplo {Tab 3}.')
+                pasos.append(('tecla', nombre, n))
+        if buf: pasos.append(('txt', buf))
+        if not pasos: raise ValueError('Escribí algo: texto o teclas entre llaves, por ejemplo hola{Tab}{Return}.')
+        return pasos
+
+    def _mapa(self):
+        """keysym → (keycode, nivel) según el teclado actual, y un keycode libre para letras que el teclado no tiene."""
+        c = self.c; mn, mx, per = c.c_int(), c.c_int(), c.c_int()
+        self.x.XDisplayKeycodes(self.d, c.byref(mn), c.byref(mx))
+        self.x.XGetKeyboardMapping.restype = c.POINTER(c.c_ulong)
+        self.x.XGetKeyboardMapping.argtypes = [c.c_void_p, c.c_ubyte, c.c_int, c.POINTER(c.c_int)]
+        arr = self.x.XGetKeyboardMapping(self.d, mn.value, mx.value - mn.value + 1, c.byref(per))
+        mapa, libre = {}, None
+        for k in range(mn.value, mx.value + 1):
+            fila = [arr[(k - mn.value) * per.value + n] for n in range(per.value)]
+            if libre is None and not any(fila): libre = k
+            # En el teclado de X las posiciones 0 y 1 son el grupo 1 sin y con Shift; 2 y 3 son otro idioma; 4 y 5 son AltGr sin y con Shift.
+            for pos, nivel in ((0, 0), (1, 1), (4, 2), (5, 3)):
+                if pos < len(fila) and fila[pos] and fila[pos] not in mapa: mapa[fila[pos]] = (k, nivel)
+        per_v = per.value; self.x.XFree(arr)
+        return mapa, libre, per_v
+
+    def escribir(self, texto):
+        """Escribe `texto` en la ventana con el foco, letra por letra: mayúsculas, acentos, ñ, símbolos y emojis incluidos."""
+        c = self.c; mapa, libre, per = self._mapa()
+        kc = lambda nombre: self.x.XKeysymToKeycode(self.d, self.x.XStringToKeysym(nombre.encode()))
+        shift, altgr = kc('Shift_L'), kc('ISO_Level3_Shift')
+        self.x.XChangeKeyboardMapping.argtypes = [c.c_void_p, c.c_int, c.c_int, c.POINTER(c.c_ulong), c.c_int]
+        for ch in texto:
+            ks = {'\n': 0xff0d, '\t': 0xff09}.get(ch) or (ord(ch) if ord(ch) < 0x100 else 0x01000000 + ord(ch))
+            usar, temporal = mapa.get(ks), False
+            if usar is None or (usar[1] in (2, 3) and not altgr):
+                if not libre: raise ValueError(f'No puedo escribir «{ch}» con este teclado.')
+                fila = (c.c_ulong * per)(*([ks] * per))
+                self.x.XChangeKeyboardMapping(self.d, libre, per, fila, 1); self.x.XSync(self.d, 0); time.sleep(0.012)
+                usar, temporal = (libre, 0), True
+            k, nivel = usar; mods = ([shift] if nivel in (1, 3) else []) + ([altgr] if nivel in (2, 3) else [])
+            for m_ in mods: self.t.XTestFakeKeyEvent(self.d, m_, 1, 0)
+            self.t.XTestFakeKeyEvent(self.d, k, 1, 0); self.t.XTestFakeKeyEvent(self.d, k, 0, 0)
+            for m_ in reversed(mods): self.t.XTestFakeKeyEvent(self.d, m_, 0, 0)
+            self.x.XFlush(self.d); time.sleep(0.012 if temporal else 0.004)
+            if temporal:
+                vacia = (c.c_ulong * per)(*([0] * per))
+                self.x.XChangeKeyboardMapping(self.d, libre, per, vacia, 1); self.x.XSync(self.d, 0); time.sleep(0.008)
+
+    def secuencia(self, texto):
+        for p in self.parse_sec(texto):
+            if p[0] == 'txt': self.escribir(p[1])
+            elif p[0] == 'tecla':
+                for _ in range(p[2]): self.tecla(p[1]); time.sleep(0.03)
+            else: time.sleep(p[1] / 1000)
+
     def clic(self, boton, veces=1):
         for i in range(veces):
             self.t.XTestFakeButtonEvent(self.d, boton, 1, 0); self.t.XTestFakeButtonEvent(self.d, boton, 0, 0)
@@ -412,6 +494,7 @@ def ejecutar(accion):
     """Ejecuta una acción del motor. Devuelve '' si salió bien o el motivo del fallo."""
     try:
         if accion.startswith('tecla:'): teclado().tecla(accion[6:])
+        elif accion.startswith('sec:'): teclado().secuencia(accion[4:])
         elif accion.startswith('clic:'): teclado().clic(1, int(accion[5:]))
         elif accion.startswith('sc:'): teclado().clic({'up': 4, 'down': 5, 'left': 6, 'right': 7}[accion[3:]])
         elif accion.startswith('prog:'):
@@ -686,6 +769,13 @@ def ventana():
                     'Escribí el atajo con «+» entre las teclas.\nEjemplos: <b>ctrl+shift+t</b>, <b>alt+Left</b>, <b>super+d</b>, <b>F5</b>, <b>XF86AudioMute</b>',
                     previo[6:] if previo.startswith('tecla:') else '', self.valida_atajo)
                 return None if t is None else 'tecla:' + t
+            if nuevo == '@sec':
+                t = self.pedir_texto('Texto o secuencia de teclas',
+                    'Lo que escribas se teclea en la ventana que tengas en primer plano. Las teclas especiales van entre llaves.\n'
+                    'Ejemplos: <b>Gracias por escribir.</b>  ·  <b>usuario{Tab}{Return}</b>  ·  <b>{ctrl+a}{ctrl+c}</b>  ·  <b>{Tab 3}{pausa 500}</b>\n'
+                    '<small>Para una llave de verdad: {{} o {}}. <b>No guardes contraseñas acá:</b> este archivo no está cifrado.</small>',
+                    previo[4:] if previo.startswith('sec:') else '', self.valida_secuencia)
+                return None if t is None else 'sec:' + t
             if nuevo == '@prog':
                 t = self.pedir_texto('Ejecutar un programa',
                     'Escribí el comando tal como lo pondrías en una terminal.\nEjemplos: <b>firefox</b>, <b>gnome-terminal</b>, <b>~/Scripts/mi_script.sh</b>',
@@ -708,6 +798,10 @@ def ventana():
                 m = valida(t) if (valida and t) else ('' if t else 'No escribiste nada.')
                 if not m: d.destroy(); return t
                 er.set_markup('<span foreground="#b00020">' + GLib.markup_escape_text(m) + '</span>')
+
+        def valida_secuencia(self, t):
+            try: teclado().parse_sec(t); return ''
+            except (ValueError, OSError) as e: return str(e)
 
         def valida_atajo(self, t):
             try: teclado().codigos(t); return ''
@@ -916,7 +1010,7 @@ def ventana():
             d = Gtk.AboutDialog(transient_for=self, modal=True)
             d.set_program_name(NOMBRE); d.set_version(f'{VERSION} ({FECHA_VERSION})')
             d.set_comments('Configurador de mouse para Linux (X11), pensado para mouses verticales: botones con acciones propias '
-                           '(teclas, atajos, programas, clics), velocidad, aceleración y scroll con botón. '
+                           '(teclas, atajos, texto y secuencias, programas, clics), velocidad, aceleración y scroll con botón. '
                            'Usa xinput y XTest: no instala nada ni pide permisos especiales.\n\n'
                            f'Mouse en uso: {self.cfg["dispositivo"] or "ninguno"}\nMouses detectados: {ds}\n{vx}\n'
                            f'Python {sys.version.split()[0]} · GTK {Gtk.get_major_version()}.{Gtk.get_minor_version()}.{Gtk.get_micro_version()}\n'

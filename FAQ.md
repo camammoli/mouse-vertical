@@ -15,6 +15,15 @@ Casi todos los mouses lo resuelven dentro del propio mouse: cambia la sensibilid
 **Reasigné un botón y no pasa nada.**
 Las acciones de teclas, clics y programas necesitan el servicio de fondo. Se inicia solo al elegirlas; para que siga después de reiniciar, activá «Aplicar al iniciar sesión». Si dudás, mirá si corre: `pgrep -af "mouse.*--vigilar"`.
 
+**¿Cuál es la diferencia entre un atajo y una secuencia de teclas?**
+Un atajo es una combinación que se aprieta toda junta, como `ctrl+shift+t`. Una secuencia es una serie en orden, que puede mezclar texto y teclas: por ejemplo `usuario{Tab}{Return}` escribe «usuario», pasa al campo siguiente y aprieta Enter. Las teclas especiales van entre llaves y se pueden repetir (`{Tab 3}`) o esperar (`{pausa 500}`, en milisegundos).
+
+**La secuencia escribió en otra ventana, o se comió letras.**
+Se escribe en la ventana que tiene el foco al apretar el botón, así que asegurate de que sea la correcta. Si el programa es lento para reaccionar, agregá una pausa entre pasos, por ejemplo `{Tab}{pausa 300}texto`. Una secuencia con pausas ocupa al servicio mientras dura.
+
+**¿Puedo guardar una contraseña en una secuencia?**
+Mejor no: la configuración se guarda en un archivo de texto sin cifrar. Para claves usá un gestor como `pass`.
+
 **¿Cómo sabe en qué aplicación estoy?**
 Cuando apretás un botón que tiene perfiles, el servicio le pregunta al servidor X cuál es la ventana activa (su propiedad `_NET_ACTIVE_WINDOW`) y lee su nombre de aplicación. Solo lee ese nombre: no mira el contenido de la ventana ni lo que escribís. Para ver cómo se llama una aplicación, abrila y usá «Agregar una aplicación abierta ahora…» al editar un perfil.
 

@@ -19,7 +19,20 @@ Cada botón (izquierdo, derecho, central, pulgar atrás y pulgar adelante) puede
 | Navegador | pestaña nueva, cerrar, reabrir, siguiente, anterior, recargar, pantalla completa, inicio, final, página arriba y abajo |
 | Escritorio (Cinnamon) | cambiar de ventana, mostrar el escritorio, escritorio izquierdo y derecho, vistas de escritorios y ventanas, menú, captura |
 | Multimedia | reproducir/pausa, pista siguiente y anterior, silenciar, volumen |
-| Personalizado | **cualquier atajo de teclado** (`ctrl+shift+t`, `alt+Left`, `super+d`, `F5`…) o **ejecutar un programa o comando** |
+| Personalizado | **cualquier atajo de teclado** (`ctrl+shift+t`, `alt+Left`, `super+d`, `F5`…), **escribir un texto o una secuencia de teclas** (ver abajo) o **ejecutar un programa o comando** |
+
+## Texto y secuencias de teclas
+Un **atajo** es una combinación que se aprieta junta (`ctrl+shift+t`). Una **secuencia** es una serie en orden que puede mezclar texto y teclas, y se escribe en la ventana que tengas en primer plano cuando apretás el botón. Lo que no está entre llaves se escribe tal cual; las teclas especiales van entre llaves:
+
+| Escribís | Pasa |
+|---|---|
+| `Gracias por escribir.` | teclea esa frase |
+| `usuario{Tab}{Return}` | escribe «usuario», salta al campo siguiente y aprieta Enter |
+| `{ctrl+a}{ctrl+c}` | selecciona todo y copia |
+| `{Tab 3}{pausa 500}` | aprieta Tab tres veces y espera medio segundo |
+| `{{}` y `{}}` | una llave `{` o `}` de verdad |
+
+Escribe mayúsculas, acentos, ñ, €, @, ~ y símbolos con cualquier distribución de teclado. **No guardes contraseñas en una secuencia:** la configuración se guarda sin cifrar en `~/.config/mouse-vertical/config.json`.
 
 ## Perfiles por aplicación
 Un **perfil** cambia lo que hacen el botón central y los del pulgar cuando estás en ciertas aplicaciones. Por ejemplo: en cualquier programa el pulgar cambia de escritorio, pero **en el navegador cambia de pestaña**.
