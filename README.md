@@ -1,5 +1,7 @@
 # Mouse vertical
 
+> Repositorio espejado: [GitHub](https://github.com/camammoli/mouse-vertical) · [Codeberg](https://codeberg.org/camammoli/mouse-vertical). Se publica en los dos a la vez.
+
 Configurador de mouse para **Linux con X11**, con ventana GTK3. Nació para el Sharkoon 2.4G vertical (USB `1ea7:0064`), pero sirve para cualquier mouse que maneje libinput.
 
 ![Ventana principal](docs/img/ventana.png)
